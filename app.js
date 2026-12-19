@@ -22,7 +22,7 @@ const st = {
   playerClient:null,adminClient:null,user:null,adminUser:null,profile:null,isAdmin:false,
   tournaments:[],publicEvents:[],adminEvents:[],
   event:null,eventId:null,matchId:null,matchPlayers:[],roster:[],testSlotId:null,
-  readyRows:[],resultHistory:[],helpReturn:'home',
+  readyRows:[],resultHistory:[],helpReturn:'home',scheduleDraft:null,weaponChangeLocked:false,
   claimEventId:null,claimColor:COLORS[0],
   quick:getJSON('splastock_solo_v1',{weapon:'スプラシューター',deaths:0}),
   recent:getJSON('splastock_recent_weapons_v1',['スプラシューター','シャープマーカー','リッター4K']),
@@ -106,7 +106,7 @@ function renderClaim(){
 function renderColorEditor(){
   el.innerHTML=`<div class="shell main"><div class="page-head"><div><div class="kicker">PROFILE COLOR</div><h1>アイコンの色</h1><p class="sub mb0">シンプルな色付きの丸から選べます。</p></div><button data-action="back-event" class="btn btn-secondary">← 戻る</button></div><section class="panel panel-pad" style="max-width:480px"><div class="between"><h3>${esc(mySlot()?.display_name||st.profile?.nickname||'プレイヤー')}</h3>${avatar(st.claimColor,'avatar-lg')}</div><div class="actions margin-top">${COLORS.map(c=>`<button type="button" data-action="pick-color" data-color="${c}" class="pick-dot ${st.claimColor===c?'active':''}" style="background:${c}" aria-label="カラー ${c}" title="カラー ${c}"></button>`).join('')}</div><button class="btn btn-primary btn-block margin-top" data-action="save-color">この色で保存</button></section></div>`;
 }
-function pickEventDefault(data){const myTeam=data.slots.find(s=>s.profile_id===st.user?.id)?.team_id;return data.matches.find(m=>m.status==='live' && [m.team_a_id,m.team_b_id].includes(myTeam))||data.matches.find(m=>m.status==='live')||data.matches.find(m=>m.status==='pending'&&[m.team_a_id,m.team_b_id].includes(myTeam)&&m.team_a_id&&m.team_b_id)||data.matches.find(m=>m.status==='pending'&&m.team_a_id&&m.team_b_id)||data.matches[0]||null}
+function pickEventDefault(data){const myTeam=data.slots.find(s=>s.profile_id===st.user?.id)?.team_id,rows=orderedMatches(data.matches);return rows.find(m=>m.status==='live'&&[m.team_a_id,m.team_b_id].includes(myTeam))||rows.find(m=>m.status==='live')||rows.find(m=>m.status==='pending'&&[m.team_a_id,m.team_b_id].includes(myTeam)&&m.team_a_id&&m.team_b_id)||rows.find(m=>m.status==='pending'&&m.team_a_id&&m.team_b_id)||rows[0]||null}
 function matchScore(mp,slot,m){const weapon=mp?.weapon_name||slot?.preferred_weapon;const max=mp?.base_stock??st.weaponMap.get(weapon)?.stock??null;let deaths=mp?.deaths||0;const queued=(!ADMIN_MODE&&m?.status==='live'&&slot?.profile_id===st.user?.id)?pendingFor(m.id):[];deaths+=queued.reduce((n,e)=>n+e.delta,0);return {weapon,max,deaths,remain:max===null?null:Math.max(0,max-deaths),queued:queued.length}}
 // Only the participant's own team may see its selections before the match begins.
 // The SQL RPC also masks opponent preferred_weapon: this display gate is defense in depth.
@@ -137,25 +137,164 @@ function renderReadyBoard(m,admin=false){
   }).join('');
   return `<section class="ready-panel margin-top" aria-label="試合準備状況"><div class="between ready-heading"><div><div class="kicker">TEAM CHECK-IN</div><h3>両チームの準備状況</h3></div><span class="badge">両チームOKで自動開始</span></div><div class="ready-grid">${rows}</div><p class="hint">準備OKはチームで1人が押せば完了。ブキを変更するとそのチームの準備OKは解除されます。勝敗は運営者が確定します。</p></section>`;
 }
+function hasLiveWeaponLock(){
+  return st.weaponChangeLocked||st.pending.some(x=>x.uid===st.user?.id&&st.event?.matches.some(m=>m.id===x.matchId&&m.status==='live'));
+}
 function personalControl(m){const slot=mySlot(),me=slot&&matchOfMe(m);if(!me)return `<section class="personal-card"><div class="kicker">SPECTATOR MODE</div><h3>この試合の状況を確認中</h3><p class="sub small">この試合の選手ではないため、ストック情報は閲覧のみ可能です。</p></section>`;
-  const mp=st.matchPlayers.find(x=>x.slot_id===slot.id);const sc=matchScore(m.status==='pending'?null:mp,slot,m);const pending=pendingFor(m.id);const allowSelect=m.status==='pending'||(m.status==='live'&&(mp?.deaths||0)===0&&pending.length===0);const selectVal=m.status==='pending'?slot.preferred_weapon:(mp?.weapon_name||slot.preferred_weapon);const recent=st.recent.filter(w=>st.weaponMap.has(w)).slice(0,3);
+  const mp=st.matchPlayers.find(x=>x.slot_id===slot.id);const sc=matchScore(m.status==='pending'?null:mp,slot,m);const pending=pendingFor(m.id);const allowSelect=!hasLiveWeaponLock()&&(m.status==='pending'||(m.status==='live'&&(mp?.deaths||0)===0&&pending.length===0));const selectVal=m.status==='pending'?slot.preferred_weapon:(mp?.weapon_name||slot.preferred_weapon);const recent=st.recent.filter(w=>st.weaponMap.has(w)).slice(0,3);
   return `<section class="personal-card"><div class="kicker">MY STOCK / ${esc(slot.display_name)}</div><div class="form-group"><label class="field-label" for="match-search">使用ブキ ${allowSelect?'':'（変更不可）'}</label>${allowSelect?'<input id="match-search" class="field" type="search" data-weapon-filter="match" placeholder="ブキ名で検索" aria-label="ブキ検索" style="margin-bottom:8px">':''}<select id="match-weapon" data-change="match-weapon" class="field" ${allowSelect?'':'disabled'}><option value="">ブキを選択</option>${st.weapons.map(w=>`<option value="${esc(w.name)}" ${selectVal===w.name?'selected':''}>${esc(w.name)} — ${w.stock}</option>`).join('')}</select>${allowSelect?`<div class="actions margin-top">${recent.map(w=>`<button class="btn btn-secondary btn-small" data-action="recent-weapon" data-weapon="${esc(w)}">${esc(w)}</button>`).join('')}</div>`:''}</div><div class="stock-figure"><div class="sub small strong">残りストック</div><span class="stock-big ${sc.remain===0?'danger':''} mono">${sc.remain??'—'}</span><span class="stock-out"> / ${sc.max??'—'}</span>${dots(sc.remain||0,sc.max||0)}<div class="sub small">デス ${sc.deaths}回</div></div>${sc.remain===0?'<div class="error-note">ストック切れ。リスポーンから出ない。</div>':''}<div class="stack margin-top"><button class="btn btn-death" data-action="death" ${m.status!=='live'||sc.max===null||sc.remain<=0?'disabled':''}>＋ 1デス記録</button><button class="btn btn-secondary btn-block" data-action="undo" ${m.status!=='live'||sc.deaths<=0?'disabled':''}>↶ 直前の記録を取り消し</button></div><div class="between margin-top"><span class="sub small">${m.status==='pending'?'試合開始待ち':'操作は自動保存'}</span><button class="btn btn-text" data-action="wake">画面消灯防止 ${st.wakeEnabled?'ON':'OFF'}</button></div>${pending.length?`<div class="warning margin-top"><strong>未同期 ${pending.length}件</strong>：この端末内に保存中。<button class="btn btn-secondary btn-small" data-action="retry-sync">再送</button> <button class="btn btn-text" data-action="clear-pending">記録を破棄</button></div>`:m.status==='live'?'<p class="hint">同期済みのデス数は全員に共有されます。</p>':''}</section>`;
 }
-function matchSelector(m){return `<button class="card-btn ${m.id===st.matchId?'active':''}" data-action="pick-match" data-id="${m.id}"><div class="between"><span class="small sub">R${m.round_index} / #${m.match_index}</span>${badge(m.status)}</div><div class="card-title">${esc(teamName(m.team_a_id))} <span class="sub">vs</span> ${esc(teamName(m.team_b_id))}</div></button>`}
+// V5.3 schedule editor: a separate draft, never edit the live match objects in-place.
+const orderedMatches=rows=>[...rows].sort((a,b)=>(a.play_order??Infinity)-(b.play_order??Infinity)||a.round_index-b.round_index||a.match_index-b.match_index||(a.id<b.id?-1:a.id>b.id?1:0));
+const bracketMatches=rows=>[...rows].sort((a,b)=>a.round_index-b.round_index||a.match_index-b.match_index);
+const playNumber=m=>m.play_order??(orderedMatches(st.event?.matches||[]).findIndex(x=>x.id===m.id)+1);
+const isBye=m=>m.status==='finished'&&!m.started_at&&Boolean(m.team_a_id)!==Boolean(m.team_b_id)&&m.winner_id===(m.team_a_id||m.team_b_id);
+const scheduleSnapshot=rows=>rows.map(m=>({id:m.id,round_index:m.round_index,match_index:m.match_index,team_a_id:m.team_a_id??null,team_b_id:m.team_b_id??null,status:m.status,winner_id:m.winner_id??null,next_match_id:m.next_match_id??null,advance_to_side:m.advance_to_side??null,play_order:m.play_order??null})).sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0);
+const editingAdminDraft=()=>ADMIN_MODE&&['roster','edit-schedule'].includes(st.adminTab);
+function scheduleEditButton(){
+  if(st.event?.tournament.organizer_id!==st.adminUser?.id||st.event?.tournament.status==='completed')return '';
+  if(!st.event?.matches.length)return '<button class="btn btn-primary" data-action="admin-generate">対戦表を自動生成</button>';
+  return '<button class="btn btn-primary" data-action="open-schedule-edit">対戦表を編集</button>';
+}
+function startScheduleEdit(){
+  const e=st.event;
+  if(!ADMIN_MODE||!st.isAdmin||!e||e.tournament.organizer_id!==st.adminUser?.id)throw new Error('運営者権限が必要です');
+  if(e.tournament.status==='completed'||!e.matches.length)throw new Error('編集できる対戦表がありません');
+  if(!e.scheduleEditing)throw new Error('V5.3のSQLを先にSupabaseで実行してください');
+  const original=orderedMatches(e.matches).map(m=>({...m}));
+  const firstRound=Math.min(...original.map(m=>m.round_index));
+  const history=new Set(st.resultHistory.map(h=>h.match_id));
+  const locked=new Set(original.filter(m=>m.started_at||history.has(m.id)||(m.status!=='pending'&&!(e.tournament.format==='elimination'&&m.round_index===firstRound&&isBye(m)))).map(m=>m.id));
+  st.scheduleDraft={tournament:e.tournament.id,format:e.tournament.format,firstRound,original,expected:scheduleSnapshot(original),locked,rows:original.map((m,i)=>({...m,play_order:i+1}))};
+  st.adminTab='edit-schedule';show();
+}
+function scheduleDirty(){
+  const d=st.scheduleDraft;if(!d)return false;
+  return orderedMatches(d.rows).some((m,i)=>{const old=d.original.find(x=>x.id===m.id);return d.original[i].id!==m.id||m.team_a_id!==old.team_a_id||m.team_b_id!==old.team_b_id});
+}
+function scheduleCardEditable(d,m){return !d.locked.has(m.id)&&(d.format==='round_robin'||(d.format==='elimination'&&d.locked.size===0&&m.round_index===d.firstRound))}
+function scheduleProblems(d){
+  const errors=[],rows=d.rows;
+  if(d.format==='round_robin'){
+    const seen=new Set(),rounds=new Set();
+    for(const m of rows){
+      if(!m.team_a_id||!m.team_b_id||m.team_a_id===m.team_b_id){errors.push('対戦カードのチームが不正です');break}
+      const pair=[m.team_a_id,m.team_b_id].sort().join('|');if(seen.has(pair)){errors.push('同じ対戦カードが重複しています');break}seen.add(pair);
+      for(const tid of [m.team_a_id,m.team_b_id]){
+        const key=m.round_index+'|'+tid;if(rounds.has(key)&&!errors.includes('同じラウンドに2回出場するチームがあります'))errors.push('同じラウンドに2回出場するチームがあります');rounds.add(key);
+      }
+    }
+  }else{
+    const first=rows.filter(m=>m.round_index===d.firstRound),ids=first.flatMap(m=>[m.team_a_id,m.team_b_id]).filter(Boolean);
+    if(first.some(m=>!m.team_a_id&&!m.team_b_id))errors.push('両方が不戦勝枠のカードは作成できません');
+    if(new Set(ids).size!==ids.length||ids.length!==st.event.teams.length)errors.push('初戦の各チームは1回ずつ割り当ててください');
+    if(!validScheduleOrder(rows))errors.push('進出元の試合は進出先より先にしてください');
+  }
+  return errors;
+}
+function validScheduleOrder(rows){const orders=new Map(rows.map(m=>[m.id,m.play_order]));return rows.every(m=>!m.next_match_id||!orders.has(m.next_match_id)||m.play_order<orders.get(m.next_match_id))}
+function setScheduleTeam(mid,side,value){
+  const d=st.scheduleDraft,m=d?.rows.find(x=>x.id===mid);
+  if(!d||!m||!['a','b'].includes(side)||!scheduleCardEditable(d,m))throw new Error('この対戦カードは編集できません');
+  const key=side==='a'?'team_a_id':'team_b_id',other=side==='a'?'team_b_id':'team_a_id',tid=value||null,old=m[key];
+  if(tid!==null&&!st.event.teams.some(t=>t.id===tid))throw new Error('この大会にないチームです');
+  if(old===tid)return;
+  if(d.format==='elimination'){
+    const target=d.rows.find(x=>x.round_index===d.firstRound&&[x.team_a_id,x.team_b_id].includes(tid));
+    if(!target)throw new Error('不戦勝枠またはチームがありません');
+    const targetKey=target.team_a_id===tid?'team_a_id':'team_b_id';
+    target[targetKey]=old;m[key]=tid;
+    // A later card can be previewed as the winner of an automatic BYE below.
+  }else{
+    if(!tid)throw new Error('総当たりでは2チームを選択してください');
+    if(tid===m[other]){m[other]=old;m[key]=tid;return}
+    const partner=m[other],target=d.rows.find(x=>x.id!==mid&&((x.team_a_id===tid&&x.team_b_id===partner)||(x.team_a_id===partner&&x.team_b_id===tid)));
+    if(!target||!scheduleCardEditable(d,target))throw new Error('その組み合わせは開始済み、または対戦枠がありません');
+    [target.team_a_id,target.team_b_id]=[m.team_a_id,m.team_b_id];m[key]=tid;
+  }
+}
+function swapScheduleCards(mid,otherId){
+  const d=st.scheduleDraft,m=d?.rows.find(x=>x.id===mid),other=d?.rows.find(x=>x.id===otherId);
+  if(!d||d.format!=='round_robin'||!m||!other||m.id===other.id||!scheduleCardEditable(d,m)||!scheduleCardEditable(d,other))throw new Error('この対戦カードは入れ替えできません');
+  [m.team_a_id,other.team_a_id]=[other.team_a_id,m.team_a_id];
+  [m.team_b_id,other.team_b_id]=[other.team_b_id,m.team_b_id];
+}
+function editableNeighbor(d,mid,dir){
+  const rows=orderedMatches(d.rows),i=rows.findIndex(m=>m.id===mid);
+  for(let j=i+dir;j>=0&&j<rows.length;j+=dir)if(!d.locked.has(rows[j].id))return rows[j].play_order;
+  return null;
+}
+function moveScheduleTo(mid,targetOrder){
+  const d=st.scheduleDraft,m=d?.rows.find(x=>x.id===mid),to=d?.rows.find(x=>x.play_order===Number(targetOrder));
+  if(!d||!m||!to||d.locked.has(mid)||d.locked.has(to.id))throw new Error('開始済みの試合の順番は変更できません');
+  if(m.id===to.id)return;
+  const movable=orderedMatches(d.rows).filter(x=>!d.locked.has(x.id)),positions=movable.map(x=>x.play_order),i=movable.indexOf(m),j=movable.indexOf(to);
+  const before=movable.map(x=>[x,x.play_order]);movable.splice(i,1);movable.splice(j,0,m);
+  movable.forEach((x,k)=>x.play_order=positions[k]);
+  if(d.format==='elimination'&&!validScheduleOrder(d.rows)){before.forEach(([x,n])=>x.play_order=n);throw new Error('進出元より先に進出先の試合は配置できません')}
+}
+function draftCardTeam(d,m,side){
+  if(d.format==='elimination'&&d.locked.size===0&&m.round_index!==d.firstRound){
+    const source=d.rows.find(x=>x.next_match_id===m.id&&x.advance_to_side===side);
+    if(source&&source.round_index===d.firstRound&&Boolean(source.team_a_id)!==Boolean(source.team_b_id))return teamName(source.team_a_id||source.team_b_id)+'（不戦勝）';
+    if(source)return 'R'+source.round_index+' #'+source.match_index+' の勝者';
+  }
+  const tid=side==='a'?m.team_a_id:m.team_b_id;
+  return tid?teamName(tid):d.format==='elimination'&&m.round_index===d.firstRound?'不戦勝枠':'未確定';
+}
+function renderScheduleEditor(){
+  const d=st.scheduleDraft;if(!d)return '<div class="warning">編集内容を読み込み直してください。</div>';
+  const rows=orderedMatches(d.rows),errors=scheduleProblems(d),dirty=scheduleDirty();
+  const hasBye=d.format==='elimination'&&d.rows.some(m=>m.round_index===d.firstRound&&(!m.team_a_id||!m.team_b_id));
+  const teamSelect=(m,side)=>{const selected=side==='a'?m.team_a_id:m.team_b_id;return `<select class="field" aria-label="R${m.round_index} 試合${m.match_index} チーム${side.toUpperCase()}" data-schedule-team="${side}" data-id="${esc(m.id)}">${hasBye?`<option value="" ${selected===null?'selected':''}>不戦勝枠</option>`:''}${st.event.teams.map(t=>`<option value="${esc(t.id)}" ${selected===t.id?'selected':''}>${esc(t.name)}</option>`).join('')}</select>`};
+  return `<section class="panel panel-pad"><div class="section-head"><div><h2>対戦表の編集</h2><p class="sub small">チームを選び直すと既存枠と入れ替わります。試合順は番号入力または矢印で変更できます。</p></div><button class="btn btn-secondary" data-action="cancel-schedule-edit">編集を終了</button></div>
+    <div class="notice">${d.format==='elimination'?'初戦の対戦カードは実試合開始前のみ変更可能です。不戦勝・勝者の進出先は自動で更新されます。':'総当たりの全組み合わせを維持します。並べ替えはラウンドをまたいで可能です。'}<br>開始済みの試合とデス・勝敗履歴は変更されません。カード変更時は該当試合の準備OKを解除します。</div>
+    ${errors.length?`<div class="warning margin-top" role="alert">${errors.map(esc).join('。')}。調整してから保存してください。</div>`:''}
+    <div class="stack margin-top">${rows.map(m=>{
+      const edit=scheduleCardEditable(d,m),locked=d.locked.has(m.id),up=editableNeighbor(d,m.id,-1),down=editableNeighbor(d,m.id,1);
+      const status=d.format==='elimination'&&m.round_index===d.firstRound&&!locked?(!m.team_a_id||!m.team_b_id?'不戦勝':'開始前'):fmt(m.status);
+      return `<section class="panel panel-pad"><div class="between"><div><strong>試合順 ${m.play_order}</strong> <span class="sub small">R${m.round_index} / 枠 ${m.match_index}</span></div><span class="badge">${esc(locked?'編集不可・'+status:status)}</span></div><div class="grid-2 margin-top"><div><label class="field-label">チームA</label>${edit?teamSelect(m,'a'):`<strong>${esc(draftCardTeam(d,m,'a'))}</strong>`}</div><div><label class="field-label">チームB</label>${edit?teamSelect(m,'b'):`<strong>${esc(draftCardTeam(d,m,'b'))}</strong>`}</div></div>
+      ${edit&&d.format==='round_robin'?`<div class="form-group margin-top"><label class="field-label">対戦カードをまとめて入替</label><select class="field" data-schedule-swap="${esc(m.id)}"><option value="">別の対戦カードを選ぶ</option>${rows.filter(x=>x.id!==m.id&&scheduleCardEditable(d,x)).map(x=>`<option value="${esc(x.id)}">順 ${x.play_order} · R${x.round_index} / ${esc(teamName(x.team_a_id))} vs ${esc(teamName(x.team_b_id))}</option>`).join('')}</select></div>`:''}
+      <div class="actions margin-top"><button type="button" class="btn btn-secondary btn-small" data-action="schedule-up" data-id="${esc(m.id)}" ${locked||up===null?'disabled':''}>↑ 上へ</button><button type="button" class="btn btn-secondary btn-small" data-action="schedule-down" data-id="${esc(m.id)}" ${locked||down===null?'disabled':''}>↓ 下へ</button><label class="row small">移動先 <input class="field" style="width:80px" type="number" min="1" max="${rows.length}" value="${m.play_order}" data-schedule-order="${esc(m.id)}" ${locked?'disabled':''}></label></div></section>`
+    }).join('')}</div><div class="actions margin-top"><button class="btn btn-primary" data-action="save-schedule-edit" ${!dirty||errors.length||st.busy?'disabled':''}>変更を保存</button><button class="btn btn-secondary" data-action="cancel-schedule-edit">キャンセル</button></div></section>`;
+}
+function leaveScheduleEditor(callback){
+  if(st.adminTab==='edit-schedule'&&scheduleDirty()){
+    confirmBox('未保存の変更','編集内容を保存せずに終了しますか？',async()=>{st.scheduleDraft=null;await callback()});
+  }else{st.scheduleDraft=null;return run(callback)}
+}
+async function saveScheduleEdit(){
+  const d=st.scheduleDraft;if(!d||!scheduleDirty())return;
+  const problems=scheduleProblems(d);if(problems.length)throw new Error(problems.join('。'));
+  if(st.eventId!==d.tournament)throw new Error('大会が変更されました');
+  const rows=d.rows.map(m=>({id:m.id,team_a_id:m.team_a_id??null,team_b_id:m.team_b_id??null,play_order:m.play_order}));
+  await rpc('admin_edit_schedule_v53',{p_tournament:d.tournament,p_expected:d.expected,p_matches:rows});
+  st.scheduleDraft=null;st.adminTab='schedule';await loadEvent(d.tournament);notify('対戦表を更新しました');
+}
+async function getEventMatches(c,id){
+  const base='id,tournament_id,round_index,match_index,team_a_id,team_b_id,status,winner_id,next_match_id,advance_to_side,started_at';
+  const query=fields=>c.from('matches').select(fields).eq('tournament_id',id).order('round_index').order('match_index');
+  const current=await query(base+',play_order');
+  // The old site remains usable if the SQL migration has not been installed yet.
+  if(current.error&&['42703','PGRST204'].includes(current.error.code)&&String(current.error.message).includes('play_order'))return query(base);
+  return current;
+}
+
+function matchSelector(m){return `<button class="card-btn ${m.id===st.matchId?'active':''}" data-action="pick-match" data-id="${m.id}"><div class="between"><span class="small sub">試合順 ${playNumber(m)} · R${m.round_index} / #${m.match_index}</span>${badge(m.status)}</div><div class="card-title">${esc(teamName(m.team_a_id))} <span class="sub">vs</span> ${esc(teamName(m.team_b_id))}</div></button>`}
 function renderMatches(admin){const d=event();if(!d.matches.length)return `<div class="empty">対戦表はまだありません。${admin?'主催者が対戦表を生成してください。':'主催者の設定をお待ちください。'}</div>`;
-  const m=currMatch();return `<div class="grid-aside"><section><div class="section-head"><h2>対戦一覧</h2><span class="badge">${d.matches.length}試合</span></div><div class="matches-list">${d.matches.map(matchSelector).join('')}</div></section><section><div class="section-head"><h2>${m?`${esc(teamName(m.team_a_id))} vs ${esc(teamName(m.team_b_id))}`:'試合を選択'}</h2>${m?badge(m.status):''}</div>${m?`${renderReadyBoard(m,admin)}${renderDuel(m)}${admin?adminMatchControls(m):''}<div class="control-grid">${admin?`<section class="personal-card"><div class="kicker">ORGANIZER VIEW</div><h3>全選手のストックを確認</h3><p class="sub small">選手のデス記録は本人が操作します。ここからは勝敗と試合進行のみ管理できます。</p></section>`:personalControl(m)}<div class="scoreboard">${teamBoard(m.team_a_id,m,false)}${teamBoard(m.team_b_id,m,true)}</div></div><p class="detail-note">${!admin&&m.status==='pending'?'相手のブキ・個人ストック・チーム合計は、両チームの準備OKによる試合開始まで「??」で非公開です。 ':''}ブキ未選択の選手がいる間、チームの合計ストックは「未確定」と表示します。通信切断中の本人の操作は他端末には未反映です。</p>`:''}</section></div>`;
+  const m=currMatch();return `<div class="grid-aside"><section><div class="section-head"><h2>対戦一覧</h2><span class="badge">${d.matches.length}試合</span></div><div class="matches-list">${orderedMatches(d.matches).map(matchSelector).join('')}</div></section><section><div class="section-head"><h2>${m?`${esc(teamName(m.team_a_id))} vs ${esc(teamName(m.team_b_id))}`:'試合を選択'}</h2>${m?badge(m.status):''}</div>${m?`${renderReadyBoard(m,admin)}${renderDuel(m)}${admin?adminMatchControls(m):''}<div class="control-grid">${admin?`<section class="personal-card"><div class="kicker">ORGANIZER VIEW</div><h3>全選手のストックを確認</h3><p class="sub small">選手のデス記録は本人が操作します。ここからは勝敗と試合進行のみ管理できます。</p></section>`:personalControl(m)}<div class="scoreboard">${teamBoard(m.team_a_id,m,false)}${teamBoard(m.team_b_id,m,true)}</div></div><p class="detail-note">${!admin&&m.status==='pending'?'相手のブキ・個人ストック・チーム合計は、両チームの準備OKによる試合開始まで「??」で非公開です。 ':''}ブキ未選択の選手がいる間、チームの合計ストックは「未確定」と表示します。通信切断中の本人の操作は他端末には未反映です。</p>`:''}</section></div>`;
 }
 function adminMatchControls(m){if(m.status==='finished')return `<div class="success-note margin-top result-complete"><div><strong>勝者：${esc(teamName(m.winner_id))}</strong><p class="hint">誤確定は記録を残して訂正できます。次の試合が始まっている場合は訂正できません。</p></div><button class="btn btn-secondary btn-small" data-action="admin-revise-result" data-id="${m.id}">結果を訂正・再開</button></div>`;
   if(!m.team_a_id||!m.team_b_id)return '<div class="warning margin-top">両チームが確定していません。</div>';
   return `<div class="panel panel-pad margin-top"><div class="between"><div><strong>${m.status==='pending'?'両チームの準備待ち':'試合進行中'}</strong><div class="sub small">${m.status==='pending'?'2チームの準備OKで自動開始します。':'勝敗は運営者が確認して確定します。'}</div></div>${m.status==='live'?`<button class="btn btn-primary" data-action="admin-finish-match" data-id="${m.id}">勝敗を確定</button>`:st.event.tournament.is_test?`<button class="btn btn-secondary" data-action="admin-start-match" data-id="${m.id}">テスト手動開始</button>`:''}</div></div>`;
 }
 function renderSchedule(){const d=event();if(!d.matches.length)return '<div class="empty">対戦表は未作成です。</div>';
-  const rounds=[...new Set(d.matches.map(m=>m.round_index))];
+  const rounds=[...new Set(bracketMatches(d.matches).map(m=>m.round_index))];
   if(d.tournament.format==='round_robin'){
     const standings=d.teams.map(t=>{const played=d.matches.filter(m=>m.status==='finished'&&[m.team_a_id,m.team_b_id].includes(t.id));return {team:t,played:played.length,wins:played.filter(m=>m.winner_id===t.id).length}}).sort((a,b)=>b.wins-a.wins);
-    return `<div class="panel panel-pad"><h2>暫定成績</h2><div class="scroll-x"><table class="round-table"><thead><tr><th>チーム</th><th>試合</th><th>勝利</th><th>敗北</th></tr></thead><tbody>${standings.map(x=>`<tr><td>${esc(x.team.name)}</td><td>${x.played}</td><td><b>${x.wins}</b></td><td>${x.played-x.wins}</td></tr>`).join('')}</tbody></table></div></div><div class="rounds margin-top">${rounds.map(r=>`<section class="panel panel-pad"><h3>ROUND ${r}</h3><div class="stack">${d.matches.filter(m=>m.round_index===r).map(matchSelector).join('')}</div></section>`).join('')}</div>`;
+    return `<div class="panel panel-pad"><h2>暫定成績</h2><div class="scroll-x"><table class="round-table"><thead><tr><th>チーム</th><th>試合</th><th>勝利</th><th>敗北</th></tr></thead><tbody>${standings.map(x=>`<tr><td>${esc(x.team.name)}</td><td>${x.played}</td><td><b>${x.wins}</b></td><td>${x.played-x.wins}</td></tr>`).join('')}</tbody></table></div></div><section class="panel panel-pad margin-top"><h2>試合順</h2><div class="stack margin-top">${orderedMatches(d.matches).map(matchSelector).join('')}</div></section>`;
   }
-  return `<div class="section-head"><h2>トーナメント表</h2><span class="badge">横スクロールで全ラウンドを確認</span></div><div class="bracket">${rounds.map(r=>`<div class="bracket-col"><div class="kicker">ROUND ${r}</div>${d.matches.filter(m=>m.round_index===r).map(m=>`<button class="card-btn ${m.id===st.matchId?'active':''}" data-action="pick-match" data-id="${m.id}"><div class="between"><span class="small sub">MATCH ${m.match_index}</span>${badge(m.status)}</div><div class="card-title">${esc(teamName(m.team_a_id))}</div><div class="card-title">${esc(teamName(m.team_b_id))}</div></button>`).join('')}</div>`).join('')}</div>`;
+  return `<div class="section-head"><h2>トーナメント表</h2><span class="badge">横スクロールで全ラウンドを確認</span></div><div class="bracket">${rounds.map(r=>`<div class="bracket-col"><div class="kicker">ROUND ${r}</div>${bracketMatches(d.matches).filter(m=>m.round_index===r).map(m=>`<button class="card-btn ${m.id===st.matchId?'active':''}" data-action="pick-match" data-id="${m.id}"><div class="between"><span class="small sub">枠 ${m.match_index} · 試合順 ${playNumber(m)}</span>${badge(m.status)}</div><div class="card-title">${esc(teamName(m.team_a_id))}</div><div class="card-title">${esc(teamName(m.team_b_id))}</div></button>`).join('')}</div>`).join('')}</div>`;
 }
 function teamLists(){return `<div class="grid-2">${st.event.teams.map(team=>`<section class="team-roster"><div class="between"><h3>${esc(team.name)}</h3><span class="badge">TEAM ${team.seed}</span></div>${st.event.slots.filter(s=>s.team_id===team.id).sort((a,b)=>a.position-b.position).map(s=>{const p=st.event.profiles.find(x=>x.id===s.profile_id);const mine=ADMIN_MODE||mySlot()?.team_id===team.id;const started=currMatch()?.status!=='pending'&&st.matchPlayers.find(mp=>mp.slot_id===s.id);const weapon=mine?s.preferred_weapon:started?.weapon_name;return `<div class="roster-row">${avatar(p?.color)}<div class="roster-info"><strong>${esc(s.display_name||'名前未設定')}</strong><small>${weapon?esc(weapon):mine?'ブキ未選択':'??'}</small></div><span class="badge">${s.profile_id?'参加済み':s.position+'番'}</span></div>`}).join('')}</section>`).join('')}</div>`}
 function eventHeader(admin=false){const e=st.event;if(!e)return '';return `<div class="page-head"><div><div class="kicker">${admin?'ORGANIZER / EVENT':'PLAYER / EVENT'}</div><h1>${esc(e.tournament.name)}</h1><div class="actions">${badge(e.tournament.status)}<span class="badge">${fmt(e.tournament.format)}</span><span class="badge">${e.teams.length}チーム</span>${admin?`<span class="badge ${e.tournament.is_test?'badge-dark':e.tournament.is_open?'badge-live':''}">${e.tournament.is_test?'テスト専用 / 非公開':e.tournament.is_open?'参加受付中':'受付停止'}</span>`:''}</div></div><button class="btn btn-secondary" data-action="home">← ホーム</button></div>`}
@@ -245,7 +384,7 @@ function renderAdminHome(){const rows=st.adminEvents.map(t=>`<button class="card
   el.innerHTML=`<div class="shell main"><div class="page-head"><div><div class="kicker">ADMIN CONSOLE</div><h1>大会管理</h1><p class="sub mb0">プレイヤー名とチームを先に登録。参加者は一覧から自分の名前を選択します。</p></div><span class="badge badge-dark">認証済み運営者</span></div><div class="notice margin-top"><div class="between"><span>PCでもログインできるよう、現在の管理者アカウントにパスワードを設定できます。</span><button type="button" class="btn btn-secondary btn-small" data-action="admin-password">パスワード設定</button></div></div><div class="grid-aside margin-top"><section class="panel panel-pad"><div class="kicker">CREATE EVENT</div><h2>新しい大会</h2><form id="admin-create-form"><div class="form-group"><label class="field-label" for="event-name">大会名</label><input id="event-name" name="name" class="field" maxlength="60" required placeholder="例：ストック杯"></div><div class="form-group"><label class="field-label" for="event-format">形式</label><select id="event-format" name="format" class="field"><option value="elimination">トーナメント</option><option value="round_robin">総当たり</option></select></div><div class="form-group"><label class="field-label" for="event-teams">チーム名（2～16、1行1チーム）</label><textarea id="event-teams" name="teams" class="field textarea" required>チーム A\nチーム B\nチーム C\nチーム D</textarea></div><label class="test-check"><input type="checkbox" name="test_mode" value="1"><span><strong>1台で検証するテスト大会として作成</strong><small>8人分の名前を自動設定・プレイヤーのログイン不要・本番大会とは完全に分離</small></span></label><button type="submit" class="btn btn-primary btn-block">大会の枠を作る</button></form><p class="hint">通常大会はこれまで通り、名前登録→参加受付。テスト大会は非公開のまま運営者が全員を操作できます。</p></section><section><div class="section-head"><h2>作成済みの大会</h2><span class="badge">${st.adminEvents.length}件</span></div>${rows?`<div class="stack">${rows}</div>`:'<div class="empty">大会がありません。</div>'}</section></div></div>`;
 }
 function adminRoster(){const e=st.event;return `<div class="section-head"><div><div class="kicker">ROSTER / ORGANIZER ONLY</div><h2>選手名を事前登録</h2></div>${e.tournament.is_test?'<span class="badge badge-dark">テスト大会：受付不要</span>':`<button class="btn ${e.tournament.is_open?'btn-danger':'btn-primary'}" data-action="admin-toggle-open">${e.tournament.is_open?'参加受付を停止':'参加受付を開始'}</button>`}</div><div class="notice">${e.tournament.is_test?'これは非公開のテスト大会です。仮の8選手を管理画面で操作できます。名前の編集は任意です。':'参加者には名前を選ぶだけにしてもらいます。名前が誤って取得された場合、下の「移動・入替」または「登録解除」で直せます。'}</div><div class="grid-2 margin-top">${e.teams.map(team=>{const slots=e.slots.filter(s=>s.team_id===team.id).sort((a,b)=>a.position-b.position);return `<section class="team-roster"><form data-form="roster" data-team="${team.id}"><div class="between"><h3>TEAM ${team.seed}</h3><button type="submit" class="btn btn-primary btn-small">このチームを保存</button></div><div class="form-group"><label class="field-label">チーム名</label><input class="field" name="teamName" maxlength="36" value="${esc(team.name)}" required></div><div class="roster-edit-grid">${slots.map(s=>`<div><label class="field-label">${s.position}番 ${s.profile_id?'●':''}</label><input class="field" name="player${s.position}" maxlength="24" value="${esc(s.display_name||'')}" placeholder="選手名" required></div>`).join('')}</div></form></section>`}).join('')}</div><div class="section-head"><h2>プレイヤーの割り当て修正</h2><span class="badge">${e.slots.filter(s=>s.profile_id).length}/${e.slots.length} 登録</span></div><section class="panel panel-pad"><p class="sub small">登録された端末の個人IDを確認できます。間違って選んだ選手を移動するときは、移動先の名前を選んでください。移動先にも登録者がいる場合は入れ替えます。</p><div class="stack">${e.slots.filter(s=>s.profile_id).map(s=>{const options=e.slots.filter(x=>x.id!==s.id).map(x=>`<option value="${x.id}">${esc(teamName(x.team_id))} / ${esc(x.display_name||'未設定')}${x.profile_id?'（登録済み）':''}</option>`).join('');return `<div class="admin-slot"><span>${avatar(e.profiles.find(p=>p.id===s.profile_id)?.color)}</span><div style="flex:1;min-width:145px"><div class="admin-slot-name">${esc(s.display_name||'名前未設定')} <span class="sub small">(${esc(teamName(s.team_id))})</span></div><div class="admin-slot-id">ID: ${esc(s.profile_id)}</div></div><div class="actions"><button class="btn btn-secondary btn-small" data-action="copy-id" data-id="${s.profile_id}">IDコピー</button><select class="field" id="move-${s.id}" aria-label="移動先">${options}</select><button class="btn btn-secondary btn-small" data-action="admin-move" data-id="${s.id}">移動・入替</button><button class="btn btn-danger btn-small" data-action="admin-release" data-id="${s.id}">解除</button></div></div>`}).join('')||'<div class="sub">まだ誰も参加していません。</div>'}</div><div class="warning margin-top">試合のストック記録が作成された後は、履歴を壊さないよう選手の移動・解除を禁止しています。表示名の修正は可能です。</div><div class="divider-soft"></div><h3>端末紛失・再接続用のID付け替え</h3><p class="sub small">端末が変わり匿名IDが失われた場合に使います。本人の新しい端末に表示される「個人ID」を入力してください。元のストック記録はそのまま保持します。</p><form id="admin-rebind-form"><div class="form-group"><label class="field-label" for="rebind-slot">対象の選手</label><select id="rebind-slot" name="slot" class="field" required>${e.slots.filter(x=>x.profile_id).map(x=>`<option value="${x.id}">${esc(teamName(x.team_id))} / ${esc(x.display_name||'')}</option>`).join('')}</select></div><div class="form-group"><label class="field-label" for="rebind-user">新端末の個人ID（UUID）</label><input id="rebind-user" class="field" name="user" required placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" pattern="[a-fA-F0-9-]{36}"></div><button type="submit" class="btn btn-secondary">この選手を新しいIDに付け替える</button></form></section>`}
-function adminSchedule(){return `<div class="section-head"><div><div class="kicker">MATCH CONTROL</div><h2>対戦の進行</h2></div>${st.event.matches.length?'':`<button class="btn btn-primary" data-action="admin-generate">対戦表を自動生成</button>`}</div><div class="notice">${st.event.tournament.is_test?'テスト大会です。「8人テスト」タブで選手8人を1台から操作できます。試合開始・勝敗確定は「8人テスト」タブからも操作できます。':'勝敗は実際の対戦結果を確認して運営者が確定します。進行中は選手本人だけがデス数を更新できます。'}</div><div class="margin-top">${renderMatches(true)}</div>${st.resultHistory.length?`<section class="panel panel-pad margin-top"><h3>勝敗の訂正履歴</h3><div class="stack">${st.resultHistory.map(h=>`<div class="audit-row"><strong>${h.action==='correct'?'勝者訂正':'試合再開'}</strong> · ${esc(new Date(h.changed_at).toLocaleString('ja-JP'))}<div class="sub small">${esc(teamName(h.previous_winner))} → ${h.new_winner?esc(teamName(h.new_winner)):'未確定'} / ${esc(h.reason)}</div></div>`).join('')}</div></section>`:''}`}
+function adminSchedule(){return `<div class="section-head"><div><div class="kicker">MATCH CONTROL</div><h2>対戦の進行</h2></div>${scheduleEditButton()}</div><div class="notice">${st.event.tournament.is_test?'テスト大会です。「8人テスト」タブで選手8人を1台から操作できます。試合開始・勝敗確定は「8人テスト」タブからも操作できます。':'勝敗は実際の対戦結果を確認して運営者が確定します。進行中は選手本人だけがデス数を更新できます。'}</div><div class="margin-top">${renderMatches(true)}</div>${st.resultHistory.length?`<section class="panel panel-pad margin-top"><h3>勝敗の訂正履歴</h3><div class="stack">${st.resultHistory.map(h=>`<div class="audit-row"><strong>${h.action==='correct'?'勝者訂正':'試合再開'}</strong> · ${esc(new Date(h.changed_at).toLocaleString('ja-JP'))}<div class="sub small">${esc(teamName(h.previous_winner))} → ${h.new_winner?esc(teamName(h.new_winner)):'未確定'} / ${esc(h.reason)}</div></div>`).join('')}</div></section>`:''}`}
 // 8人テストは通常の匿名セッションに成り代わらず、テスト大会でのみ運営者RPCを使う。
 function renderTestPanel(){
   const d=st.event,m=currMatch();
@@ -266,7 +405,7 @@ function renderTestPanel(){
     return `<button type="button" class="test-person ${chosen?'active':''}" data-action="admin-test-select" data-id="${slot.id}" aria-pressed="${chosen}"><span class="test-person-head"><span class="test-person-label">${esc(teamName(slot.team_id))}</span><strong>${esc(slot.display_name||'選手 '+slot.position)}</strong></span><span class="test-person-stock mono">${sc.remain??'—'}<small> / ${sc.max??'—'}</small></span><small class="test-person-weapon">${esc(sc.weapon||'未選択')}</small></button>`;
   }).join('');
   return `<div class="test-heading"><div><div class="kicker">CONTROLLED TEST / ORGANIZER ONLY</div><h2>8人プレイヤーテスト</h2><p class="sub small">本物の選手IDを切り替えず、テスト専用の8枠を代理操作します。操作結果はテスト大会のDBに保存されます。</p></div><span class="badge badge-dark">本番大会へは反映しません</span></div>
-  <div class="test-match-switch"><strong>操作対象の試合</strong><div class="test-match-list">${d.matches.filter(x=>x.team_a_id&&x.team_b_id).map(matchSelector).join('')}</div></div>
+  <div class="test-match-switch"><strong>操作対象の試合</strong><div class="test-match-list">${orderedMatches(d.matches).filter(x=>x.team_a_id&&x.team_b_id).map(matchSelector).join('')}</div></div>
   <section class="panel panel-pad test-match-actions" aria-label="テスト試合の進行操作">
     <div class="between"><div><div class="kicker">MATCH CONTROL</div><strong>${m.status==='pending'?'試合開始待ち':m.status==='live'?'試合進行中':'試合終了'}</strong><p class="sub small mb0">${m.status==='pending'?'参加者のログインなしで開始できます。ブキ未選択でも試合開始は可能です。':m.status==='live'?'8人のデス数を試して、最後に結果を確定してください。':'試合は確定済みです。別の試合を選択できます。'}</p></div>
     ${m.status==='pending'?`<button type="button" class="btn btn-primary" data-action="admin-start-match" data-id="${m.id}">▶ 試合を開始</button>`:m.status==='live'?`<button type="button" class="btn btn-primary" data-action="admin-finish-match" data-id="${m.id}">勝敗を確定</button>`:`<span class="badge">終了済み</span>`}</div>
@@ -286,9 +425,9 @@ function renderTestPanel(){
 }
 function renderAdminEvent(){if(!st.event){el.innerHTML='<div class="shell loading">大会データを読み込み中…</div>';return}
   const e=st.event;const owned=e.tournament.organizer_id===st.adminUser?.id;
-  setEventMarkup(`<div class="shell main">${eventHeader(true)}${!owned?'<div class="warning">この大会は旧バージョンの主催者IDに紐づいています。続行するには現在の運営者へ移管してください。<button class="btn btn-primary btn-small" data-action="admin-adopt">管理対象に移す</button></div>':''}<div class="stats"><div class="metric"><div class="metric-label">チーム</div><div class="metric-value">${e.teams.length}</div></div><div class="metric"><div class="metric-label">${e.tournament.is_test?'操作可能なテスト選手枠':'参加者'}</div><div class="metric-value">${e.tournament.is_test?e.slots.length:e.slots.filter(s=>s.profile_id).length}<span class="sub" style="font-size:14px">${e.tournament.is_test?' 人':' / '+e.slots.length}</span></div></div><div class="metric"><div class="metric-label">進行中</div><div class="metric-value">${e.matches.filter(m=>m.status==='live').length}</div></div></div><nav class="tabs">${[['roster','チーム・選手'],['matches','対戦・ストック'],...(e.tournament.is_test?[['test','8人テスト']]:[]),['schedule','対戦表']].map(([k,t])=>`<button class="tab ${st.adminTab===k?'active':''}" data-action="admin-tab" data-tab="${k}">${t}</button>`).join('')}</nav>${st.adminTab==='roster'?adminRoster():st.adminTab==='matches'?adminSchedule():st.adminTab==='test'&&e.tournament.is_test?renderTestPanel():renderSchedule()}</div>`,st.adminTab==='test'&&e.tournament.is_test?JSON.stringify([st.eventId,st.matchId,testPlayer()?.id]):null,'test-weapon');
+  setEventMarkup(`<div class="shell main">${eventHeader(true)}${!owned?'<div class="warning">この大会は旧バージョンの主催者IDに紐づいています。続行するには現在の運営者へ移管してください。<button class="btn btn-primary btn-small" data-action="admin-adopt">管理対象に移す</button></div>':''}<div class="stats"><div class="metric"><div class="metric-label">チーム</div><div class="metric-value">${e.teams.length}</div></div><div class="metric"><div class="metric-label">${e.tournament.is_test?'操作可能なテスト選手枠':'参加者'}</div><div class="metric-value">${e.tournament.is_test?e.slots.length:e.slots.filter(s=>s.profile_id).length}<span class="sub" style="font-size:14px">${e.tournament.is_test?' 人':' / '+e.slots.length}</span></div></div><div class="metric"><div class="metric-label">進行中</div><div class="metric-value">${e.matches.filter(m=>m.status==='live').length}</div></div></div><nav class="tabs">${[['roster','チーム・選手'],['matches','対戦・ストック'],...(e.tournament.is_test?[['test','8人テスト']]:[]),['schedule','対戦表']].map(([k,t])=>`<button class="tab  ${st.adminTab===k||(k==='schedule'&&st.adminTab==='edit-schedule')?'active':''}" data-action="admin-tab" data-tab="${k}">${t}</button>`).join('')}</nav>${st.adminTab==='roster'?adminRoster():st.adminTab==='matches'?adminSchedule():st.adminTab==='test'&&e.tournament.is_test?renderTestPanel():st.adminTab==='edit-schedule'?renderScheduleEditor():`<div class="actions margin-top">${scheduleEditButton()}</div>${renderSchedule()}`}</div>`,st.adminTab==='test'&&e.tournament.is_test?JSON.stringify([st.eventId,st.matchId,testPlayer()?.id]):null,'test-weapon');
 }
-async function loadPlayerHome(preserveView=false){unsubscribe();if(!preserveView)st.view='home';st.event=null;st.eventId=null;st.matchId=null;
+async function loadPlayerHome(preserveView=false){unsubscribe();if(!preserveView)st.view='home';st.event=null;st.eventId=null;st.matchId=null;st.weaponChangeLocked=false;
   const c=st.playerClient;
   if(!c){st.tournaments=[];st.publicEvents=[];show();return}
   const [mine,pub]=await Promise.all([
@@ -307,9 +446,9 @@ let eventLoadTail=Promise.resolve(),loadVersion=0,drainPromise=null;
 const inEventView=()=>['event','admin-event'].includes(st.view);
 function loadEvent(id,first=false,background=false){
   const c=client();if(!c||!id)return Promise.resolve(false);
-  if(first){unsubscribe();st.eventId=id;st.event=null;st.matchId=null;st.testSlotId=null;st.tab='match';st.adminTab='roster';st.view=ADMIN_MODE?'admin-event':'event';show()}
+  if(first){unsubscribe();st.eventId=id;st.event=null;st.matchId=null;st.testSlotId=null;st.tab='match';st.adminTab='roster';st.scheduleDraft=null;st.weaponChangeLocked=false;st.view=ADMIN_MODE?'admin-event':'event';show()}
   const version=++loadVersion;
-  const current=()=>st.eventId===id&&inEventView()&&version===loadVersion&&!(background&&ADMIN_MODE&&st.adminTab==='roster');
+  const current=()=>st.eventId===id&&inEventView()&&version===loadVersion&&!(background&&editingAdminDraft());
   const job=async()=>{
     // Acknowledgements and stock snapshots must not race with local death uploads.
     if(st.draining&&drainPromise)await drainPromise;
@@ -320,11 +459,11 @@ function loadEvent(id,first=false,background=false){
         c.from('tournaments').select('id,organizer_id,name,format,status,created_at,is_open,is_test').eq('id',id).single(),
         c.from('teams').select('id,tournament_id,seed,name').eq('tournament_id',id).order('seed'),
         c.rpc('list_visible_slots',{p_tournament:id}),
-        c.from('matches').select('id,tournament_id,round_index,match_index,team_a_id,team_b_id,status,winner_id,next_match_id,advance_to_side').eq('tournament_id',id).order('round_index').order('match_index'),
+        getEventMatches(c,id),
         c.from('match_team_ready').select('match_id,team_id,ready_at').eq('tournament_id',id)
       ]);
       for(const v of [t,teams,slots,matches,ready])check(v);
-      const data={tournament:t.data,teams:teams.data||[],slots:slots.data||[],matches:matches.data||[],profiles:[]};
+      const data={tournament:t.data,teams:teams.data||[],slots:slots.data||[],matches:matches.data||[],profiles:[],scheduleEditing:(matches.data||[]).every(m=>Object.hasOwn(m,'play_order'))};
       const pids=[...new Set(data.slots.map(s=>s.profile_id).filter(Boolean))];
       if(pids.length)data.profiles=check(await c.from('profiles').select('id,nickname,color').in('id',pids))||[];
       let done=new Set(),history=[];
@@ -337,12 +476,25 @@ function loadEvent(id,first=false,background=false){
         try{history=await rpc('admin_match_result_history',{p_tournament:id},st.adminClient)||[]}
         catch(err){console.warn('訂正履歴を取得できません',err)}
       }
-      const selected=data.matches.find(m=>m.id===st.matchId)||pickEventDefault(data);
+      // If the organizer changed the card I was assigned to, follow my new match.
+      const previous=st.event?.matches.find(m=>m.id===st.matchId);
+      const myTeam=data.slots.find(s=>s.profile_id===st.user?.id)?.team_id;
+      const requested=data.matches.find(m=>m.id===st.matchId);
+      const reassigned=!ADMIN_MODE&&myTeam&&previous&&requested&&[previous.team_a_id,previous.team_b_id].includes(myTeam)&&![requested.team_a_id,requested.team_b_id].includes(myTeam);
+      const selected=(!reassigned&&requested)||pickEventDefault(data);
+      let weaponLocked=false;
+      if(!ADMIN_MODE&&myTeam){
+        const liveIds=data.matches.filter(m=>m.status==='live'&&[m.team_a_id,m.team_b_id].includes(myTeam)).map(m=>m.id);
+        if(liveIds.length){
+          const history=check(await c.from('death_events').select('event_id').in('match_id',liveIds).eq('author_id',st.user.id).limit(1))||[];
+          weaponLocked=history.length>0;
+        }
+      }
       const players=selected&&selected.status!=='pending'?check(await c.from('match_players').select('match_id,slot_id,weapon_name,base_stock,deaths,updated_at').eq('match_id',selected.id))||[]:[];
       if(!current())return false;
       if(done.size){st.pending=st.pending.filter(x=>!done.has(x.eventId));savePending()}
       st.readyRows=ready.data||[];st.resultHistory=history;st.event=data;
-      st.matchId=selected?.id||null;st.matchPlayers=players;
+      st.matchId=selected?.id||null;st.matchPlayers=players;st.weaponChangeLocked=weaponLocked;
       show();if(!st.channel)subscribe(id);
       return true;
     }catch(e){
@@ -358,12 +510,12 @@ function loadEvent(id,first=false,background=false){
 }
 function unsubscribe(){if(st.channel){client()?.removeChannel(st.channel);st.channel=null}if(st.refreshTimer){clearTimeout(st.refreshTimer);st.refreshTimer=null}st.realtime='disconnected'}
 function refreshSoon(){
-  if(!st.eventId||!inEventView()||!navigator.onLine||(ADMIN_MODE&&st.adminTab==='roster'))return;
+  if(!st.eventId||!inEventView()||!navigator.onLine||editingAdminDraft())return;
   if(st.refreshTimer!==null)return;
   const id=st.eventId;
   st.refreshTimer=setTimeout(()=>{
     st.refreshTimer=null;
-    if(st.eventId!==id||!inEventView()||!navigator.onLine||(ADMIN_MODE&&st.adminTab==='roster'))return;
+    if(st.eventId!==id||!inEventView()||!navigator.onLine||editingAdminDraft())return;
     if(st.loading||st.busy||st.draining){refreshSoon();return}
     void loadEvent(id,false,true);
   },350);
@@ -410,6 +562,7 @@ function confirmWeaponChoice(select,weapon){
   select.dataset.confirmedWeapon=weapon;restoreWeaponValue(select);
 }
 async function setWeapon(name){
+  if(hasLiveWeaponLock())throw new Error('進行中の試合でデス記録があるため、ブキを変更できません');
   if(!name||!st.weaponMap.has(name))throw new Error('ブキ一覧から選択してください');
   const id=st.eventId,select=document.getElementById('match-weapon');
   await rpc('set_player_weapon',{p_tournament:id,p_weapon:name},st.playerClient);
@@ -446,6 +599,7 @@ function drain(){
         catch(e){blocked.add(item.matchId);console.warn('未同期のデスを保持',e);if(st.matchId===item.matchId)notify('未同期の記録を保持中：'+e.message,true);continue}
         const mp=st.matchPlayers.find(x=>x.match_id===item.matchId&&st.event?.slots.some(s=>s.id===x.slot_id&&s.profile_id===st.user.id));
         if(mp)mp.deaths=Number(saved);
+        if(st.event?.matches.some(m=>m.id===item.matchId&&m.status==='live'))st.weaponChangeLocked=true;
         st.pending=st.pending.filter(x=>x.eventId!==item.eventId);
         if(!savePending())notify('端末の同期済み記録を保存できませんでした。ブラウザの保存設定を確認してください',true);
         syncedCount++;if(st.view==='event')show();
@@ -501,7 +655,7 @@ async function copy(text){try{await navigator.clipboard.writeText(text);notify('
 async function goHome(){unsubscribe();if(ADMIN_MODE){if(st.isAdmin)await loadAdminHome();else{st.view='admin-login';show()}}else await loadPlayerHome()}
 document.addEventListener('click',async e=>{const b=e.target.closest('[data-action]');if(!b||b.disabled)return;const a=b.dataset.action;
   try{switch(a){
-    case 'home':await run(goHome);break;
+    case 'home':if(st.adminTab==='edit-schedule')leaveScheduleEditor(goHome);else await run(goHome);break;
     case 'help':st.helpReturn=st.view==='help'?'home':st.view;st.view='help';show();break;
     case 'help-back':{const target=st.helpReturn||'home';st.view=target;if(target==='event'&&st.eventId)await run(()=>loadEvent(st.eventId));else show();break;}
     case 'quick':st.view='quick';show();break;
@@ -516,7 +670,15 @@ document.addEventListener('click',async e=>{const b=e.target.closest('[data-acti
     case 'open-event':await run(()=>loadEvent(b.dataset.id,true));break;
     case 'pick-match':await run(async()=>{st.matchId=b.dataset.id;st.testSlotId=null;st.matchPlayers=[];if(!ADMIN_MODE)st.tab='match';else if(st.adminTab!=='test')st.adminTab='matches';show();await loadEvent(st.eventId)});break;
     case 'player-tab':st.tab=b.dataset.tab;show();break;
-    case 'admin-tab':st.adminTab=b.dataset.tab;show();if(st.adminTab!=='roster')refreshSoon();break;
+    case 'admin-tab':{
+      if(st.busy)return;const tab=b.dataset.tab;
+      const switchTab=()=>{st.adminTab=tab;show();if(!editingAdminDraft())refreshSoon()};
+      if(st.adminTab==='edit-schedule')leaveScheduleEditor(switchTab);else switchTab();break;
+    }
+    case 'open-schedule-edit':await run(async()=>{if(!await loadEvent(st.eventId))throw new Error('対戦表を取得できません');startScheduleEdit()});show();break;
+    case 'cancel-schedule-edit':if(!st.busy)leaveScheduleEditor(async()=>{st.adminTab='schedule';show();await loadEvent(st.eventId)});break;
+    case 'schedule-up':case 'schedule-down':if(!st.busy){try{const to=editableNeighbor(st.scheduleDraft,b.dataset.id,a==='schedule-up'?-1:1);if(to!==null)moveScheduleTo(b.dataset.id,to)}finally{show()}}break;
+    case 'save-schedule-edit':if(!st.busy)confirmBox('対戦表を保存','変更した対戦カードの準備OKは解除されます。公開対戦表に反映しますか？',async()=>{await saveScheduleEdit()});break;
     case 'admin-test-select':if(st.busy)return;if(!st.event?.tournament.is_test)throw new Error('テスト大会だけ操作できます');st.testSlotId=b.dataset.id;show();break;
     case 'admin-test-fill':await run(async()=>{if(!st.event?.tournament.is_test)throw new Error('テスト大会だけ操作できます');
       const n=await rpc('admin_test_fill_weapons',{p_match:st.matchId,p_weapon:'スプラシューター'});
@@ -574,6 +736,9 @@ document.addEventListener('focusout',e=>{
 });
 document.addEventListener('change',async e=>{
   const x=e.target,weapon=x.value;
+  if(x.dataset.scheduleTeam||x.dataset.scheduleOrder||x.dataset.scheduleSwap){try{
+    if(!st.busy){if(x.dataset.scheduleTeam)setScheduleTeam(x.dataset.id,x.dataset.scheduleTeam,x.value);else if(x.dataset.scheduleSwap){if(x.value)swapScheduleCards(x.dataset.scheduleSwap,x.value)}else moveScheduleTo(x.dataset.scheduleOrder,Number(x.value))}
+  }catch(err){notify(err.message||err,true)}finally{show()}return}
   if(x.dataset.change==='quick-weapon'){
     if(!st.weaponMap.has(weapon))return;
     st.quick.weapon=weapon;st.quick.deaths=0;rememberWeapon(weapon);saveQuick();show();return;
@@ -620,6 +785,7 @@ document.addEventListener('submit',async e=>{const f=e.target;if(!['admin-login-
   }
   if(f.dataset.form==='roster')await run(async()=>{const p=new FormData(f),tid=f.dataset.team,names=[1,2,3,4].map(n=>String(p.get('player'+n)||'').trim());if(names.some(n=>!n||n.length>24))throw new Error('4名全員の名前を1～24文字で入力してください');const teamNameInput=String(p.get('teamName')||'').trim();await rpc('admin_save_team',{p_team:tid,p_name:teamNameInput,p_names:names});notify('このチームを保存しました');await loadEvent(st.eventId)});
 });
+window.addEventListener('beforeunload',e=>{if(st.adminTab==='edit-schedule'&&scheduleDirty()){e.preventDefault();e.returnValue=''}});
 window.addEventListener('online',()=>{statusHeader();drain();refreshSoon()});
 window.addEventListener('offline',()=>{statusHeader();if(st.view==='event')show()});
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'){ensureWake();drain();refreshSoon()}});
@@ -627,7 +793,7 @@ document.addEventListener('visibilitychange',()=>{if(document.visibilityState===
 // Refresh the ready lobby every 6 seconds; use a slower safety poll after match start.
 let lastSafetyPoll=0;
 setInterval(()=>{if(!navigator.onLine||st.loading)return;
-  const isPlayer=st.view==='event',isAdminEvent=st.view==='admin-event'&&st.adminTab!=='roster';
+  const isPlayer=st.view==='event',isAdminEvent=st.view==='admin-event'&&!editingAdminDraft();
   if(!isPlayer&&!isAdminEvent)return;
   const interval=currMatch()?.status==='pending'?6000:15000;
   if(Date.now()-lastSafetyPoll<interval)return;
